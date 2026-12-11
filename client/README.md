@@ -1,7 +1,7 @@
 # 客户端插件 · CSGOFeelClient
 
-MSVC（C++20，`/MT` 静态链接）编译的 x64 DLL，由一个**从源码自行编译**的注入器
-（`build-injector.ps1` → `build\injector\csgo-feel-injector.exe`，仓库不分发该 exe）加载进 `cs2.exe`，
+MSVC（C++20，`/MT` 静态链接）编译的 x64 DLL，由一个注入器
+（发布包内置自包含单文件版；也可用 `build-injector.ps1` 从源码自编）加载进 `cs2.exe`，
 把 **CS:GO 的手臂/枪模晃动（cl_bob）** 在 CS2 里还原出来。
 
 > ⚠️ **仅限 `-insecure` 自建服务器 / 离线环境**。在线模式下游戏进程受完整性保护，

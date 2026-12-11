@@ -1,8 +1,8 @@
-csgo-feel 0.2.0  安装说明
+csgo-feel 0.2.1  安装说明
 ================================================
 
-这个目录就是交付目录：两个 DLL + 配置 + 一键安装脚本。
-构建于 tag v0.2.0（Git 提交 989cb2c），每个文件的 SHA256 见 BUILD.txt。
+这个目录就是交付目录：两个 DLL + 注入器 + 配置 + 一键安装脚本。
+构建信息（tag / Git 提交 / 时间）和每个文件的 SHA256 见 BUILD.txt。
 
 不需要任何编译工具
 ------------------
@@ -38,15 +38,17 @@ Windows 10 / 11 默认就有。
 装完还要做两件事
 ----------------
   1. Steam → CS2 → 属性 → 启动选项加 -insecure（仅用于自建离线服务器）
-  2. 客户端 DLL 需要注入才会生效。注入器不随包分发（仓库只给源码 tools\injector
-     与编译脚本 build-injector.ps1），自己编一个后：
-       csgo-feel-injector.exe cs2 CSGOFeelClient.dll
+  2. 客户端 DLL 需要注入才会生效。包内已带自包含单文件的注入器（不需要 .NET 运行时），
+     安装后位于 CS2 根目录的 csgo-feel\ 下，执行：
+       cd <CS2 根目录>\csgo-feel
+       .\csgo-feel-injector.exe cs2 CSGOFeelClient.dll
 
 文件说明
 --------
-  server\CSGOFeel.dll        服务端插件（CounterStrikeSharp）
-  client\CSGOFeelClient.dll  客户端视觉模组（用注入器加载）
-  client\csgo_feel.ini       客户端配置，必须和 DLL 同目录
+  server\CSGOFeel.dll             服务端插件（CounterStrikeSharp）
+  client\CSGOFeelClient.dll       客户端视觉模组（用注入器加载）
+  client\csgo-feel-injector.exe   注入器（自包含单文件，免 .NET 运行时）
+  client\csgo_feel.ini            客户端配置，必须和 DLL 同目录
   BUILD.txt                  构建时间 / Git 提交 / SHA256
   install.ps1 / install.bat  一键安装
 

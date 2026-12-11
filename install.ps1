@@ -47,7 +47,7 @@ $src = $PSScriptRoot
 if ($SourceDir) { $src = (Resolve-Path -LiteralPath $SourceDir).Path }
 
 Write-Host ""
-Write-Host "  csgo-feel 0.2.0  一键安装" -ForegroundColor White
+Write-Host "  csgo-feel 0.2.1  一键安装" -ForegroundColor White
 Write-Host "  脚本目录：$src" -ForegroundColor DarkGray
 
 # ---------------------------------------------------------------- 找产物
@@ -100,6 +100,7 @@ if (-not $SkipServer) {
 
 $clientDll = $null
 $clientIni = $null
+$clientInjector = $null
 if (-not $SkipClient) {
     $clientDll = Find-Artifact -Root $src -FileName "CSGOFeelClient.dll" -Candidates @(
         "client\CSGOFeelClient.dll",
@@ -122,6 +123,16 @@ if (-not $SkipClient) {
     else {
         Warn "没有找到 csgo_feel.ini，将沿用游戏目录里已有的配置（首次安装则使用客户端内置默认值）。"
     }
+
+    # 注入器从 0.2.1 起随包提供（自包含单文件）。没有也不影响安装，只是要自己编。
+    $clientInjector = Find-Artifact -Root $src -FileName "csgo-feel-injector.exe" -Candidates @(
+        "client\csgo-feel-injector.exe",
+        "csgo-feel-injector.exe",
+        "dist\client\csgo-feel-injector.exe",
+        "build\injector\csgo-feel-injector.exe"
+    )
+    if ($clientInjector) { Ok "注入器：$clientInjector" }
+    else { Warn "没有找到 csgo-feel-injector.exe；需要注入时按 README 用 build-injector.ps1 自己编。" }
 }
 
 # ---------------------------------------------------------------- 找 CS2
@@ -293,7 +304,10 @@ if ($SkipClient) {
     if ($clientIni) {
         Install-File -Source $clientIni -Target (Join-Path $clientDir "csgo_feel.ini") -Label "csgo_feel.ini"
     }
-    Note "注入器不随包分发（仓库只给源码与编译脚本），这一步只放文件。"
+    if ($clientInjector) {
+        Install-File -Source $clientInjector -Target (Join-Path $clientDir "csgo-feel-injector.exe") -Label "csgo-feel-injector.exe"
+    }
+    Note "注入器已随包提供（自包含单文件，目标机不需要 .NET 运行时）。"
 }
 
 # ---------------------------------------------------------------- SteamID
@@ -351,6 +365,9 @@ if ($clientDll -and -not $SkipClient) {
 }
 if ($clientIni -and -not $SkipClient) {
     $expected += @{ target = (Join-Path $clientDir "csgo_feel.ini"); source = $clientIni; name = "客户端配置" }
+}
+if ($clientInjector -and -not $SkipClient) {
+    $expected += @{ target = (Join-Path $clientDir "csgo-feel-injector.exe"); source = $clientInjector; name = "注入器" }
 }
 
 $bad = 0

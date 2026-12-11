@@ -41,11 +41,15 @@ if (-not $Output) { $Output = Join-Path $root "build\injector" }
 New-Item -ItemType Directory -Force $Output | Out-Null
 
 if ($SelfContained) {
-    Step "发布注入器（self-contained，免安装运行时）"
+    Step "发布注入器（self-contained 单文件，免安装运行时）"
+    # PublishTrimmed + 压缩：37MB -> 约 11MB。注入器只做 P/Invoke，没有反射，
+    # 裁剪是安全的；裁完必须能正常打印 usage（发布脚本末尾会检查文件存在）。
     & dotnet publish $project `
         -c $Configuration `
         -r win-x64 --self-contained true `
         -p:PublishSingleFile=true `
+        -p:PublishTrimmed=true `
+        -p:EnableCompressionInSingleFile=true `
         -p:DebugType=None -p:DebugSymbols=false `
         -o $Output
     if ($LASTEXITCODE -ne 0) { Fail "发布失败 (exit $LASTEXITCODE)" }

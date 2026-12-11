@@ -229,24 +229,27 @@ D:\code\csgo-feel-releases\
 | --- | --- | --- |
 | `-WithMovement` | `movement\CSGOFeel.Movement.dll` | 独立移动补丁，默认关闭 |
 | `-WithGui` | `gui\CSGORestore.exe` | 离线 2D 近似模拟器（32MB 单文件） |
-| `-WithInjector` | 源码树 `build\injector\csgo-feel-injector.exe` | **只从源码现编，不放进交付目录** |
+| `-WithInjector` | `build\injector\csgo-feel-injector.exe`（framework-dependent，约 160 KB） | 本机调试用；发布包里放的是自包含单文件版 |
 
 几个实现细节：
 
 - 客户端 DLL 被正在运行的游戏加载时会锁文件，构建自动改用 `-Tag auto` 换名编译，`releases\client` 里仍按正式名同步；
-- `build.ps1` 每次会清掉交付目录里的 `csgo-feel-injector.*` 与根目录遗留 exe，保证「交付目录只有 DLL」；
+- `build.ps1` 每次会清掉交付目录里的 `csgo-feel-injector.*` 与根目录遗留 exe；发布包里的注入器由打包脚本单独放入 `client\`；
 - 服务端 DLL 覆盖后 CounterStrikeSharp 会**热重载**，客户端 DLL 必须重启游戏重新注入。
 
-## 注入器：为什么不随包分发
+## 注入器（发布包内置）
 
-**仓库和发布包里都不会有 `csgo-feel-injector.exe`。** 只提供两样东西：
+从 0.2.1 起，发布包 `client\` 里直接带一个 **自包含单文件** 的 `csgo-feel-injector.exe`
+（win-x64，裁剪 + 压缩后约 11 MB；目标机不需要 .NET 运行时，也不需要任何编译工具）。
 
-- 源码：`tools/injector/`（`Program.cs` 248 行 + `injector.csproj`，.NET 10 控制台程序）
-- 编译脚本：`build-injector.ps1`
+- 源码仍在 `tools/injector/`（`Program.cs` + `injector.csproj`，.NET 10 控制台程序），
+  编译脚本 `build-injector.ps1`；
+- `build-injector.ps1 -SelfContained` 产出的就是包里这份
+  （`PublishTrimmed` + `EnableCompressionInSingleFile`，37 MB -> 约 11 MB）；
+- 不带 `-SelfContained` 的产物约 160 KB，但要求目标机装有 .NET 10 运行时，只适合本机调试。
 
-原因很直接：GitHub 的自动化风控对「远程线程注入 / 内存加载器」这类二进制非常敏感，
-直接分发 exe 容易被判定为恶意软件而连带封号、下架仓库（本项目已经踩过一次）。
-源码是可读的、行为可审计的，也不触发二进制扫描，所以只留源码。
+> 提醒：注入器属于「远程线程 + LoadLibrary」类工具，个别杀软 / 下载扫描器可能误报。
+> 本项目只用于 `-insecure` 离线自建环境，代码可读可审计，不含任何反作弊绕过。
 
 ### 自己编译（30 秒）
 
@@ -270,7 +273,7 @@ dotnet build .\tools\injector\injector.csproj -c Release
 
 1. Steam 里给 CS2 加启动项 `-insecure`（离线自建环境；在线模式是受保护进程，注入会失败，本项目不做任何绕过）。
 2. 启动 CS2，进到主菜单或地图。
-3. 把 `csgo-feel-injector.exe` 和 `CSGOFeelClient.dll` 放同一目录，执行：
+3. 发布包 `client\` 下已经把注入器和 DLL 放在一起，直接执行：
 
    ```powershell
    .\csgo-feel-injector.exe cs2 CSGOFeelClient.dll
@@ -293,6 +296,7 @@ dotnet build .\tools\injector\injector.csproj -c Release
 csgo-feel-0.2.1\
 ├─ server\CSGOFeel.dll
 ├─ client\CSGOFeelClient.dll
+├─ client\csgo-feel-injector.exe
 ├─ client\csgo_feel.ini
 ├─ BUILD.txt
 ├─ INSTALL.txt
