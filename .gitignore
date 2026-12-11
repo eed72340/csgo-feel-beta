@@ -32,3 +32,26 @@ Thumbs.db
 # Python
 __pycache__/
 *.pyc
+
+# 本地会话/审查记录（不入库）
+session-snapshot*.md
+.snapshot-b*.txt
+REVIEW-*.md
+
+# ini 本地备份
+*.bak
+*.bak_*
+*.backup-*
+
+# 运行时临时目录
+hooktest-tmp/
+client/hooktest-tmp/
+artifacts/
+
+# legacy_anim 的抽取产物（脚本入库，数据不入库）
+tools/legacy_anim/mdl/
+tools/legacy_anim/items_game.txt
+tools/legacy_anim/legacy_anim.json
+
+# 本地会话快照脚本
+tools/session_snapshot.py

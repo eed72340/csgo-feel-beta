@@ -58,6 +58,8 @@ struct RecoilSpring
 
     void Reset();
     void Kick(float amount);                  // amount > 0 表示向上顶起的量
+    // 撤销一次未被服务端确认的预测冲量：只减去对应幅度，不清空整段曲线。
+    void Unkick(float amount);
     void Update(float dt, float punchDecay);  // punchDecay 越大回正越快
 };
 

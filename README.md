@@ -1,28 +1,78 @@
-# CS:GO Feel v0.2.0 — 本地 Legacy 对照重建预览版
+# CS:GO Feel v0.2.1 — 引擎层重构测试版
 
-本次在 `D:\code\csgo-feel-rebuild` 重建，基于提交 `870e868`，已并入 `main` 并以 `v0.2.0` 发布。没有覆盖旧版本仓库，没有修改游戏安装目录。
+这一版是**重构后的测试版**：不加手感参数，只解决两件事——把「本地状态直读」从写死的 RVA
+变成可验证的链路，并把这轮重构的结论固化成一条命令就能跑完的离线回归。
+仓库只保留源码，二进制不入库（见 `.gitignore`），发行版附件另行构建。
 
-**状态：可构建的研究预览版，不是“全部 CS:GO 手感已复刻”，也没有完成端到端 1 显示帧延迟验收。**
+## 这一版是干什么的
+
+- **按 build 标定 + 运行期自证**：`client/src/game_state.cpp` 的 `kProfiles` 记录每个 build 的
+  本地 pawn handle / entity system 两个全局、11 个字段偏移，以及「已知不可信字段」位掩码。
+  换 pawn 时用 RTTI 类名自证（必须是 `C_CSPlayerPawn`），武器服务对象用
+  `CCSPlayer_WeaponServices` 类名定位并缓存；类名不符连续 3 次即停用本地状态，不读脏数据。
+- **schema 降级为交叉检查**：实测运行期 schema 会把 `m_pWeaponServices` 解析到 0x120，
+  而真机布局是 0x12F0；同名不同类无法按名字区分，所以已验证 build 一律以表为准。
+- **不可信字段不再拖垮整帧**：当前 build 的 lifeState / flags / inReload 找不到可靠偏移，
+  改用 `|vz|` 判落地、弹匣下降判开火，而不是每帧 `return false`。
+- **删掉被真机证伪的方案**：早期「从机器码签名找两个全局」会命中另一个子系统的同类解析器
+  （解出的 handle 全局在对局里恒为 `0xFFFFFFFF`），代码、测试、探针输出已全部移除。
+- **离线回归**：`tests/run.ps1` 统一跑 schema 描述符、hook 原语（多槽 VMT 还原 / ABI stub /
+  并发探针）、移动、动画、切枪、开火闸门、合成层、武器表等全部测试。
+- **真机验证**：本机 `0x6B171503` 的 `-insecure` 离线对局里，日志 `itemDef=61 / clip=12`
+  与实际武器 `C_WeaponHKP2000` 完全一致，无形状校验 / 读取失败。
+
+**状态：可构建、可回归、已在真机验证本地状态链路的测试版。所有 hook 默认关闭；
+关闭时 DLL 一行内存都不写。不是“全部 CS:GO 手感已复刻”，也没有完成端到端 1 显示帧延迟验收。**
+
+## 2.5 重构（手感链路）
+
+- 服务端从单文件拆成 partial 模块：`FeelModel.cs`（玩家配置/预设）、`FeelWeapon.cs`（只读武器分类与冷却）、`FeelCommand.cs`（统一 `!feel` 入口）、`FeelTelemetry.cs`（v4 布局）、`BobFullCommands.cs`（cl_bob 全指令）。
+- 删除已不再调用的 CS:GO deploy 时间改写代码（`ApplyDeployTiming` / `DeployByName` / 旧 schema 写入）。武器射速、切枪与换弹时间保持 CS2 原生。
+- 出生当帧即下发 cvar，150ms 后再补一次，取代原来的 0.8s 延迟；消除出生后第一段移动仍用 CS2 原生晃动的空窗。
+- 遥测扩到 160 字节 v4，新增武器分类 / 全自动 / 空仓 / 冷却 / 最近开火 tick。
+- 兜底上扬改为「本地 `mouse1` 按下沿先起播，服务端 `fireSeq` 做确认 / 补发 / 150ms 超时撤销」，与切枪动画同一套本地优先策略；真实 punch 路径不变，避免双份后坐。
+
+## 2.6 客户端合成层重写
+
+- 手感动画拆成纯逻辑模块：`weapon_catalog`（逐武器 profile）、`compositor`（x/z 叠加与夹紧）；
+  切枪/开火的本地优先规则现在在 `bob_apply` 工作线程里实现。`switch_state` / `fire_gate`
+  保留为纯逻辑参考模块（测试覆盖），当前产品路径未调用。
+- 服务端改为读 CS2 的 tick 字段：`NextPrimaryAttackTick` / `NextPrimaryAttackTickRatio` / `InReload` / `Clip1` / `VData.CycleTime` / `AnimClass`；不再查 CS:GO 的 `m_flNextPrimaryAttack`。
+- 遥测扩到 192 字节 v5：新增 `deployRemaining` / `cycleTime` / `animHash` / `switchFlags`；客户端按 `192 → 160 → 144 → 128` 逐级回退。
+- 切枪时长优先用服务端真实 deploy 剩余时间重定时；拿不到才回退到 `csgo_feel.ini` 的 `qieqiang_time` / `switch_duration_*`。
+- 逐武器 profile 填入了本地 CS:GO legacy 的实测基准：直接解析 `pak01_dir.vpk` 里各武器 `v_*.mdl` 的 `ACT_VM_DRAW` 序列，`duration = (numframes - 1) / fps`；优先级为 `switch_*_<动画哈希>` → `switch_*_<类>` → ini 全局 → **逐武器 legacy 实测时长** → 内置逐类基准。
+- 新增 `tools/legacy_anim/` 可复现抽取管线：`extract.py` 只读打开本地 legacy VPK，把 122 个 `models/weapons/v_*.mdl` 复制到 `tools/legacy_anim/mdl/`（2.7MB），解析出 77 个带 `ACT_VM_DRAW` 的序列，按 `m_iItemDefinitionIndex` 映射后生成 `client/src/legacy_anim_data.h`（41 把武器）。这条表补上了逐类中位数抹平掉的真实差异：CZ75-Auto 1.833s、AWP 1.250s（24fps）、MP9 1.200s、AK-47 1.000s。
+- 新增 `!feel test` 测量模式：服务端记录引擎 deploy 剩余 / 射速 / 动画类名，客户端经共享内存回传「本地按下 → 服务端确认」延迟、实际曲线时长与幅度、实时 offset 与 bob 分量；结束时直接给出可粘贴回 ini 的 `switch_duration_*` 建议值。
+- 新增渲染帧钩子：接管 `IDXGISwapChain::Present`，工作线程只算值，offset 在渲染线程写入；钩子不可用（Vulkan / D3D12 / 创建失败）或 3 秒内从未被调用时自动退回 2ms 工作线程直写。
+- 新增 `tests/switch_state_test.cpp`、`tests/compositor_test.cpp`、`tests/weapon_catalog_test.cpp`；离线可验证本地起播、服务端确认/拾取/撤销、deploy 重定时、坐标夹紧与逐武器取值优先级。
 
 ## 已修正
 
 - 以用户本地 `csgo legacy/csgo/cfg/default.cfg` 为证据：lat `0.33`、vert `0.14`、lower `21`、shift left/right `1.5/0.75`。cycle `0.98` 等未出现在该文件中的值仍是旧项目假设，不冒充本地实测默认。
 - 客户端删除 WASD 猜速度、Space 固定 0.55 秒猜落地。
-- **切枪动画按 v2 架构重新接上**：**本地窗口消息（滚轮 / 侧键 / 1~5 / Q）是主触发，按下即播**——
-  CS2 的起枪动画是客户端预测的，服务端 `item_equip` 要等 usercmd 上行 + 事件派发 + 下个 tick 发布快照，
-  40~80ms 已经过去了，只靠服务端触发必然「不同步」。服务端事件退化为**回执**（确认这次输入真的换了枪）
-  与**兜底**（拾取 / 空枪自动切时补播）；200ms 内没等到回执就判定误触（聊天框打字、按了当前手持的枪位）
-  并平滑撤销。曲线首尾都严格回到原位，`qieqiang_time` 就是从按下到归位的总时长。
+- **切枪动画的触发链**：本地 `GameStateRead` 看到的 active weapon handle 变化是主触发
+  （和客户端预测的起枪同一帧）；服务端 `switchSeq` 只做**回执**（测本地→服务端延迟）
+  与**拾取/自动切补播**。旧的窗口消息子类化（滚轮 / 侧键 / 1~5 / Q）已移除，
+  `input_trigger` 键不再生效；本地误触由 300ms 无回执自动撤销。
+  曲线首尾都严格回到原位，时长优先用逐武器 legacy ACT_VM_DRAW 实测值。
 - **枪口上扬跟随引擎真实后坐角**：`CCSPlayerPawn` 自己没有 `AimPunchAngle` 属性，但后坐角挂在组件上——
   `pawn.AimPunchServices.PredictableBaseAngle`（`QAngle`）。服务端每 tick 读一次，随遥测下发，
-  客户端按 `viewmodel_recoil_scale` 缩放后直接跟随，衰减仍由引擎的 `view_punch_decay` 负责。
-  组件未就绪（刚连入 / 重生 / 切图）时自动退回「`EventWeaponFire` 计数 + 固定 kick」的近似路径，
-  两条路径都有开关，`!csgo diag` 会回显当前走的是哪一条。
-- 新增本机服务端每 tick 发布真实水平/垂直速度、朝向、着地标志、存活状态和配置；客户端只消费完整快照。缺失、过期、死亡或 NaN 数据停用并恢复枪模基准。
+  客户端按 `recoil_punch_gain × viewmodel_recoil_scale` 直接跟随，衰减仍由引擎的 `view_punch_decay` 负责。
+  遥测不可用时自动退回「本地弹匣下降 + 服务端 `fireSeq` 兜底的固定 kick」路径。
+  `aimpunch=1` 的客户端直读是另一条需要确认偏移的实验路径，默认关闭。
+- **服务端参数重新生效**：遥测里的 `enabled / bob / animFlags / qieqiangAmount/Time / cl_bob*`
+  现在直接被客户端消费，所以 `!csgo 0|1`、`!bob lower 20`、`csgo_qieqiang amt/time`
+  会真正改变 DLL 的行为；服务端不在线时全部回退 ini 默认值。
+- 服务端每 tick 发布真实速度、朝向、着地、武器、后坐角和 `cl_bob*` 参数；客户端用**本地直读**
+  的速度/朝向做低延迟驱动，用遥测参数覆盖幅度。缺失、过期、死亡或 NaN 数据停用并恢复枪模基准。
+- 本地状态读取按 build 标定（`game_state.cpp` 的 `kProfiles`）：两个全局 RVA + 字段偏移 +
+  「已知不可信字段」位掩码。运行期用 RTTI 类名自证（pawn 必须是 `C_CSPlayerPawn`、
+  武器服务必须是 `CCSPlayer_WeaponServices`），不符就停用（fail-closed）。
+  schema 只作交叉检查：实测它会把 `m_pWeaponServices` 解析到 0x120，而真机是 0x12F0。
 - 枪模的纵向效果改写 `viewmodel_offset_z`，不再把前后轴 `y` 当上下轴。
 - 停止按未经核实的 deploy 表改写武器攻击时间；切枪、换弹、射击、弹道和命中保留 CS2 原生。
 - 显式配置本机玩家 SteamID，不再用最后连接的人作为共享内存拥有者。
-- 客户端内部也要求 `-insecure`。不会绕过反作弊或完整性保护。
+- 客户端内部也要求 `-insecure`（精确参数匹配，不再用子串）。不会绕过反作弊或完整性保护。
 
 ## 手感矩阵（客户端实际合成什么）
 
@@ -35,17 +85,18 @@ z = base_z + (bobVert - bobLower) * yscale + deploy(切枪) + recoil(上扬)
 
 | 手感项 | 触发源 | 是否有实测依据 |
 |---|---|---|
-| 左右晃动 `bobLat` | 服务端真实速度 + 朝向 | 幅度 `cl_bobamt_lat 0.33` 来自 legacy `default.cfg` |
-| 上下晃动 `bobVert` | 同上，双频 | `0.14` 同上 |
-| 跑动下沉 `bobLower` | 同上，速度平方 | `cl_bob_lower_amt 21` 同上 |
-| 横移滞后 `bobShift` | 速度在视线法线上的分量 | `1.5 / 0.75` 同上 |
-| 切枪下沉回弹 | 本地窗口消息（主）+ 服务端换枪事件（回执 / 兜底） | 幅度/时长可调，默认 0.55 / 0.35s，属观感参数 |
-| 枪口上扬 | 引擎真实后坐角 `AimPunchServices.PredictableBaseAngle` | 真数据：跟随引擎给的角度，衰减是引擎自己的 `view_punch_decay` |
-| （兜底）上扬近似 | `EventWeaponFire` 计数 | 只在读不到后坐角时启用，`recoil_kick` 是观感参数 |
+| 左右晃动 `bobLat` | 本地直读速度 + 朝向；幅度由遥测 `lat` 覆盖 | 幅度默认 `cl_bobamt_lat 0.33`（legacy `default.cfg`） |
+| 上下晃动 `bobVert` | 同上，双频 | 默认 `0.14` 同上 |
+| 跑动下沉 `bobLower` | 同上，速度平方 | 默认 `cl_bob_lower_amt 21` 同上 |
+| 横移滞后 `bobShift` | 速度在视线法线上的分量 | 默认 `1.5 / 0.75` 同上 |
+| 切枪下沉回弹 | 本地 active weapon handle（主）+ 服务端 `switchSeq`（回执 / 拾取补播） | 时长优先逐武器 legacy ACT_VM_DRAW 实测；幅度/时长可被服务端覆盖 |
+| 枪口上扬 | 引擎真实后坐角 `AimPunchServices.PredictableBaseAngle`（遥测） | 真数据：跟随引擎给的角度，衰减是引擎自己的 `view_punch_decay` |
+| （兜底）上扬近似 | 本地弹匣下降（主）+ 服务端 `fireSeq`（补发） | 只在读不到后坐角时启用；`recoil_kick` 是观感参数 |
 
-可调项在客户端 `csgo_feel.ini`（`qieqiang` / `qieqiang_amount` / `qieqiang_time` / `input_trigger` /
-`recoil` / `recoil_punch_gain` / `recoil_kick`），
-服务端侧用 `!qieqiang`、`csgo_qieqiang amt 0.7`、`csgo_qieqiang time 0.4`、`!shangyang` 实时调。
+可调项在客户端 `csgo_feel.ini`（`qieqiang` / `recoil` / `recoil_punch_gain` / `recoil_kick` /
+`render_hook` / `switch_amount_<class>` / `switch_duration_<class>` / `switch_*_default` /
+`allow_unverified_build` / `hooks` / `anim_*`），服务端侧用 `!qieqiang`、`csgo_qieqiang amt 0.7`、
+`csgo_qieqiang time 0.4`、`!shangyang`、`!bob ...` 实时调。
 
 聊天指令（命中后不广播）：
 
@@ -53,16 +104,30 @@ z = base_z + (bobVert - bobLower) * yscale + deploy(切枪) + recoil(上扬)
 | --- | --- |
 | `!csgo` | 看配置，只回 4 行：启用状态 + 晃动 / 切枪 / 上扬 |
 | `!csgo 0\|1\|toggle` | 开关总手感（F8 绑的是 `!csgo toggle`） |
+| `!feel` / `css_feel` | 统一入口：`!feel preset video` / `!feel diag` / `!feel test` / `!feel bob list` / `!feel qieqiang` / `!feel shangyang` / `!feel recoil` / `!feel reset` |
+| `!feel test` | 开始 / 结束 30 秒实测；每切一次枪回显引擎 deploy 剩余、本地→服务端延迟、实际曲线与幅度，结束时给出 ini 建议行 |
+| `!feel test now` | 不结束测量，只看当前实时 offset / bob 分量 / 速度与服务端武器状态 |
+| `!feel 0\|1\|toggle` | 跟 `!csgo` 一样是总开关（子命令识别不到时才走这里） |
 | `!qieqiang [0\|1]` | 看 / 切切枪动画 |
-| `!preset [csgo\|pro\|cs2\|off]` | 套预设；不带参数看当前 |
+| `!preset [csgo\|pro\|cs2\|video\|off]` | 套预设；`video` = 视频控制台里显示的 20 / .2 / .2 / .98 / .5 |
 | `!shangyang 0\|1`、`!bob 0\|1` | 单项开关 |
+| `!bob list`（或只发 `!bob`） | 按视频格式回显 7 条 `cl_bob*` 指令和数值（6 位小数） |
+| `!bob lower 20`、`!bob lat 0.2`、`!bob vert 0.2`、`!bob cycle 0.98`、`!bob up 0.5`、`!bob params 1` | 逐项实时调参 |
+| `css_bob_lower_amt` / `css_bobamt_lat` / `css_bobamt_vert` / `css_bobcycle` / `css_bobup` / `css_bob_params` / `css_viewmodel_shift_left_amt` / `css_viewmodel_shift_right_amt` | 与控制台同名的查询/设置入口（不带值=查询，带值=设置） |
 
-需要排查时才用 `css_csgo diag`：在 4 行配置后面追加「后坐角是真实还是近似 / 客户端是否注入 / F8 绑定状态」。
+`cl_bob 0` 让客户端停止写入自定义 bob，保留 CS2 原生晃动；`cl_bob 1` 才使用本插件的 CS:GO bob。
+`cl_bobup` 控制垂直晃动的向上占比（0.5 对称），`cl_bob_params 0` 回退到 legacy `0.33 / 0.14 / 21 / 0.98` 参数。
+参数建议范围来自视频：`lower 5~35`、`lat/vert 0.1~2`；插件本身保留完整可调范围。
 
-## 遥测布局（128 字节，v2）
+需要排查时才用 `css_csgo diag` 或 `!feel diag`：在 4 行配置后面追加「后坐角是真实还是近似 / 客户端是否注入 / 武器与连发 / 冷却 / F8 绑定状态」。
+
+## 遥测布局（192 字节，v5）
 
 服务端 `FeelTelemetry.cs` 单线程写，`sequence` 奇数表示正在写；客户端校验序号、时效（250ms）、
-有限值与存活后才消费。v2 在原来 40 字节预留区里补了动画参数，长度不变：
+有限值与存活后才消费。v3 追加 `cl_bobup` / `cl_bob_params` / `cl_usenewbob`；
+v4 追加武器分类 / 标志 / 最近开火 tick / 主攻击冷却；
+v5 追加 deploy 剩余 / 射速 / 动画类名哈希 / 切换状态位。
+老服务端只映射 160 / 144 / 128 字节时，客户端逐级退回并补默认值：
 
 | 偏移 | 字段 | 偏移 | 字段 |
 |---|---|---|---|
@@ -71,10 +136,49 @@ z = base_z + (bobVert - bobLower) * yscale + deploy(切枪) + recoil(上扬)
 | 64..84 | lower / lat / vert / cycle / shiftLeft / shiftRight | 88/92/96 | qieqiangAmount / qieqiangTime / animFlags |
 | 100/104 | fireSeq（真实开火数） | 108/112 | recoilScale / punchDecay |
 | 116/120 | punchPitch / punchYaw（引擎真实后坐角） | 124 | punchFlags（bit0 = 本帧有真实后坐） |
+| 128 | bobUp（`cl_bobup`） | 132 | bobFlags（bit0 = `cl_bob_params`，bit1 = `cl_usenewbob`） |
+| 144 | weaponClass（步枪/冲锋枪/手枪/狙击/霰弹/机枪/刀/投掷物/C4） | 148 | weaponFlags（bit0 全自动、bit1 栓动、bit4 无后坐、bit7 有冷却、bit8 空仓） |
+| 152 | fireTick（最近一次真实开火的服务端 tick） | 156 | nextAttackDt（距下次主攻击秒数，0 表示未知） |
+| 160 | deployRemaining（deploy 锁剩余秒数，0=不在开火锁） | 164 | cycleTime（当前武器射速，秒/发） |
+| 168 | animHash（动画类名 FNV-1a） | 172 | switchFlags（bit0 换弹、bit1 deploy、bit2 有 deploy 时间、bit3 有射速） |
 
 `animFlags`：bit0 切枪动画、bit1 枪口上扬、bit2 枪模上扬。
 `punchFlags` bit0 为 0 时客户端自动退回开火计数近似。
+`bobFlags` bit0 为 0 时客户端使用 legacy 参数并忽略服务端下发的幅度。
 老客户端只认 `version == 1` 时结构体里这些字段是 0，行为退回纯 bob。
+
+## 骨骼探针 / 每帧写入点（实验）
+
+`hooks=1` 只是总闸；骨骼模块由 `anim_hook=1` 打开。默认 `anim_write=0`：只发现对象、
+探测槽、写日志，不改骨骼。
+
+```
+hooks=1
+anim_hook=1
+anim_slot=auto
+anim_slot_frames=30
+anim_write=0     # 先跑一次，看日志里的 slot=N
+```
+
+一次探测流程：
+
+1. `probe::SearchSkeleton` 从本地 pawn 出发，找通过四元数/矩阵自证、且**带 vtable 的对象**；
+2. `bone::ProbeSlots(object, 2, 40, N)` 用一张 `VmtTable` 同时改多个槽，按**真实渲染帧**
+   （Present 计数；没有渲染钩子时按 60fps 估算）统计每个槽的调用次数；
+3. 取调用次数落在 `0.8~1.2 × 帧数` 的槽，写入 `csgo_feel.slots.ini`；
+4. 确认日志后把 `anim_write=1`：安装常驻跳板——**先原样调用原函数（动画求值），
+   再回调写一次骨骼**，最后恢复返回值。写入是整段读、整段写，每帧一次，不在 2ms 线程里累加。
+
+槽持久化的语义：
+
+- `anim_slot=auto`：优先复用 `csgo_feel.slots.ini`；删掉文件才会重新探针。
+- `anim_slot=<数字>`：跳过探针，但仍要发现骨架；适合已知槽号时手工指定。
+- `anim_slot=-1`：显式「只算不写」，**不会**加载保存的槽。
+- `anim_write=0` 时即使槽有效也不装写点。
+
+写入点相关的 host 回归（`client/host/hook-test.cpp`，已并入 `tests/run.ps1`）：
+多槽单表还原到**原始 vtable 地址**、`vtable[-1]` RTTI 保留、ABI stub 的栈参数/浮点返回值、
+并发 `ProbeSlots` 按帧计数，共 229 条断言。
 
 ## 独立移动补丁
 
@@ -91,7 +195,7 @@ z = base_z + (bobVert - bobLower) * yscale + deploy(切枪) + recoil(上扬)
 
 ### “1 帧”边界
 
-这里实现的是“下一次服务端 OnTick 观察到松键即处理”的逻辑，不等于按键到屏幕 1 显示帧。64 tick 间隔约 15.625ms，而 144Hz 一帧约 6.94ms。不能用 2ms 轮询冒充 1 帧。客户端视觉仍是服务端快照+工作线程，未接入预测/渲染帧回调，不作显示延迟保证。
+这里实现的是“下一次服务端 OnTick 观察到松键即处理”的逻辑，不等于按键到屏幕 1 显示帧。64 tick 间隔约 15.625ms，而 144Hz 一帧约 6.94ms。不能用 2ms 轮询冒充 1 帧。客户端视觉已是本地直读 + `Present` 帧同步，但仍没有做按键到屏幕的显示延迟测量，不作 1 帧保证。
 
 如果“1 帧快速”指一帧满速、一帧反向或别的动作，而不是松键快速停步，需要按该定义更换独立策略；本预览版没有把这些概念混为一谈。
 
@@ -186,7 +290,7 @@ dotnet build .\tools\injector\injector.csproj -c Release
 想自己构建的走上面的 `build.ps1`；只想装上用的直接双击 `install.bat`。
 
 ```
-csgo-feel-0.2.0\
+csgo-feel-0.2.1\
 ├─ server\CSGOFeel.dll
 ├─ client\CSGOFeelClient.dll
 ├─ client\csgo_feel.ini
@@ -257,12 +361,22 @@ powershell -ExecutionPolicy Bypass -File .\deploy-cs2.ps1 -Undeploy
 
 ## 验证与尚未完成
 
-- 全部项目已构建；711 项移动策略断言通过。
-- C++ 测试覆盖静止相位、移动、NaN dt、重置、128 字节共享布局、完整快照、奇数序号、超时、NaN 参数、死亡状态。
+- 全部项目已构建，0 警告 0 错误；711 项移动策略断言通过。
+- C++ 测试覆盖静止相位、移动、NaN dt、重置、`cl_bobup` 单向上偏、128/144 字节共享布局、v1/v3 完整快照、奇数序号、超时、NaN 参数、死亡状态。
 - 新增 `tests/anim_test.cpp`：切枪曲线（t=0 不瞬移、1/4 时长处达最低点且深度等于 amount、回到原点、尾部无台阶；连按重触发位置连续且不超过配置深度；误触撤销平滑淡出）、上扬弹簧（冲量方向、收敛回零、NaN dt / NaN 状态自愈）、后坐角映射（符号、线性缩放、±1.5 夹取、脏数据丢弃）、触发仲裁（本地优先、服务端回执被吞、拾取补播、序号回退只对齐）。
-- 原服务端预设文本冒烟测试通过。
-- `evidence/legacy-reference.json` 记录本地版本、5 个 bob 配置和二进制 SHA-256；VPK 目录读取 133676 条。目录中没有独立 `scripts/weapon_*.txt`，没有据此编造武器参数。
+- 新增 `tests/weapon_catalog_test.cpp`：内置逐类基准、ini 全局覆盖、逐类覆盖、动画哈希覆盖的优先级，以及覆盖表容量边界。
+- **逐武器 legacy 时长已验证**：`tests/weapon_catalog_test.cpp` 第 10 组断言覆盖 10 把代表性武器的实测 `sec`（AK-47 1.000 / M4A4 1.133 / M4A1-S 1.133 / AWP 1.250 / MP9 1.200 / CZ75 1.833 / R8 1.167 / XM1014 1.000 / CT 刀 1.000 / HE 1.000），以及「ini 逐类 > 逐武器」「ini 全局 > 逐武器」「动画哈希 > 逐武器」「无数据的 C4 / USP-S 退回逐类基准」四条优先级边界。
+- `tools/legacy_anim/extract.py` 可重复运行：`cd tools/legacy_anim && python extract.py`。它只读 VPK，校验每个条目的 CRC32，不写游戏目录、不执行游戏二进制。收录口径为 `models/weapons/v_*.mdl`，取序列里第一个 `ACT_VM_DRAW`（退到 `_EMPTY` / `_SILENCED` / `_DEPLOYED`）。
+- 原服务端预设文本冒烟测试通过；共享内存布局核对新增 `!feel test` 回传块（80 字节 / 20 字段）。
+- `evidence/legacy-reference.json` 记录本地版本、5 个 bob 配置和二进制 SHA-256；VPK 目录读取 133676 条。目录中没有独立 `scripts/weapon_*.txt`，逐武器基准取自 VPK 内 122 个第一人称模型的结构数据（77 个带 `ACT_VM_DRAW` 时序，41 把映射到 `m_iItemDefinitionIndex`），不是编造的数值。
+- **两个公认缺口**：C4（`itemDefIndex` 49）与 USP-S（61）在本地 legacy VPK 的 `models/weapons/` 下没有独立 `v_*.mdl`（C4 没有第一人称模型，USP-S 与 P2000 共用 `v_pist_hkp2000`），所以这两把仍走逐类基准，不作伪精度。
+- `amount`（下沉深度）仍然逐类，不用逐武器包围盒推导：序列包围盒受姿势影响极大（MP5-SD 77 vs MP9 21.7 单位），拿它当深度代理会引入姿势噪声。这个取舍写在 `weapon_catalog.h` 的注释里。
+- `!feel test` 的链路（服务端记录、共享内存回传、聊天回显、ini 建议）已实现并通过离线布局校验，但**没有再启动 CS2 实机跑一次**；回显里的延迟/幅度需要用户进游戏采集。
+- 渲染帧钩子只覆盖 D3D11 的 `IDXGISwapChain::Present` / `Present1`；Vulkan / D3D12 会自动退回 2ms 工作线程。钩子本身没有在真实 CS2 渲染循环里验证过。
 - 没有启动 CS2/Legacy 进行对照实测；未验证运行时 ConVar 绑定、CSS 加载、预测一致性、模拟摇杆、窗口热键与聊天输入场景。
+- 当前机器 REA 没有可用的 Ghidra/Hopper/IDA 原生分析引擎；未恢复本地 CS:GO 的完整 bob、移动、后坐、散布、动画序列等算法。
+- GUI 和客户端仍是近似模型，且 GUI 有独立演示平滑，不作逐帧一致承诺。
+- 武器、后坐、换弹、声音、相机弹簧、原版移动、碰撞/台阶/坡面行为等完整复刻仍未完成。
 - 当前机器 REA 没有可用的 Ghidra/Hopper/IDA 原生分析引擎；未恢复本地 CS:GO 的完整 bob、移动、后坐、散布、动画序列等算法。
 - GUI 和客户端仍是近似模型，且 GUI 有独立演示平滑，不作逐帧一致承诺。
 - 武器、后坐、换弹、声音、相机弹簧、原版移动、碰撞/台阶/坡面行为等完整复刻仍未完成。

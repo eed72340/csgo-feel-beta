@@ -14,6 +14,9 @@ HMODULE g_self = nullptr;
 
 DWORD WINAPI InitThread(LPVOID)
 {
+    // 日志文件 / CRT 初始化放在独立线程里做：DllMain 还在加载器锁内，
+    // 在那里打开文件、分配内存都有死锁风险。
+    feel::LogInit(g_self);
     Log("==================================================");
     Log("CSGO Feel Client (bob build) attached");
     Log("pid=%lu  module=%p", GetCurrentProcessId(), g_self);
@@ -51,9 +54,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
     {
         g_self = module;
         DisableThreadLibraryCalls(module);
-        feel::LogInit(module);
-        feel::Log("DllMain(DLL_PROCESS_ATTACH)");
-
+        // 不在 DllMain 里碰文件/CRT：只创建初始化线程。
         HANDLE thread = CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr);
         if (thread) CloseHandle(thread);
     }

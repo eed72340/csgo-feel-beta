@@ -13,6 +13,7 @@ struct BobSettings
     float amtLat = 0.33f;      // local legacy csgo/cfg/default.cfg
     float amtVert = 0.14f;
     float bobCycle = 0.98f;    // cl_bobcycle
+    float bobUp = 0.5f;        // cl_bobup（垂直向上占比）
     float shiftLeft = 1.5f;    // cl_viewmodel_shift_left_amt
     float shiftRight = 0.75f;  // cl_viewmodel_shift_right_amt
     float shangyang = 1.0f;    // cs_go_shangyang

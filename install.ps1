@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 <#
-    csgo-feel 0.2.0 一键安装（无编译依赖版）
+    csgo-feel 0.2.1 一键安装（无编译依赖版）
 
     设计前提：目标机器上可能**没有任何编译工具**（没有 Visual Studio、没有 .NET SDK、没有 git）。
     本脚本只用 Windows 自带的 PowerShell 5.1 实现：装文件、探路径、算哈希，不 build 任何东西。

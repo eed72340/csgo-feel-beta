@@ -25,11 +25,15 @@ client.dll!0x8CEB90  ==  GetViewmodelOffsets(pawn, float* offsetXYZ, float* fov)
 - DLL 起一个工作线程，按 `bob.cpp` 的 CS:GO 公式算出 lat / vert / lower / shift，
   写进 `viewmodel_offset_x`（左右 + 横移）与 `viewmodel_offset_z`（上下 - 下沉）；
   `y` 是前后轴，**不动**（旧版把它当上下轴是错的）
-- 同一线程再叠加两层动画：**切枪下沉回弹**（本地窗口消息触发，服务端事件做回执 / 兜底）与**枪口上扬**
-  （跟随服务端下发的引擎真实后坐角 `AimPunchServices.PredictableBaseAngle`，
-  按 `viewmodel_recoil_scale` 缩放；读不到时退回开火计数 + `recoil_kick` 近似）
-- 速度来自服务端遥测（真实 `AbsVelocity`），不再按 WASD 猜
-- 这三个地址写死会随 Steam 更新失效，`cvar.cpp` 会按注册函数的代码特征重新扫描（见下）
+- 同一线程再叠加两层动画：**切枪下沉回弹**（本地 active weapon handle 变化触发；
+  服务端 `switchSeq` 只做回执 / 拾取补播）与**枪口上扬**（优先跟随服务端遥测的
+  `AimPunchServices.PredictableBaseAngle`；读不到时退回弹匣下降 + `recoil_kick` 弹簧）
+- 速度 / 朝向 / 着地从本地 pawn 直读（低延迟）；服务端遥测覆盖 bob 幅度、武器上下文、
+  后坐角和 `cl_bob*` 参数。旧的窗口消息子类化触发已移除。
+- 这三个 ConVar 地址写死会随 Steam 更新失效，`cvar.cpp` 会按注册函数的代码特征重新扫描（见下）；
+  pawn/武器偏移与两个全局按 build 写进 `kProfiles`，运行期用 RTTI 类名自证
+  （schema 只作交叉检查，见 [`../VERSION_UPDATE_REQUIRED.md`](../VERSION_UPDATE_REQUIRED.md)），
+  自证失败时停用本地状态。
 
 ### 已确认的事实（2026-10-31，client.dll 39,224,472 字节）
 
@@ -57,9 +61,9 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Tag bob1
 powershell -ExecutionPolicy Bypass -File .\watch.ps1 -Tag bob1
 
 # 4) 主菜单被注入后，进图测试：
-#    F8 = 关闭 / 恢复本地视觉（不动服务端偏好）
-#    滚轮 / 侧键 / 1~5 / Q = 切枪时枪模先下沉再回弹（切枪动画）
-#    开火 = 枪模上扬后回正（需要服务端插件在线）
+#    F8 = 关闭 / 恢复本地视觉（服务端 enabled=1 时才允许本地打开）
+#    真实换枪（滚轮 / 数字键 / 拾取）= 枪模先下沉再回弹
+#    开火 = 枪模上扬后回正（需要服务端插件在线才有真实后坐角）
 ```
 
 日志：`build\csgo_feel_client_<pid>.log`（带 pid，避免多开时抢句柄；`_SH_DENYNO` 共享，注入中也能读）。
@@ -68,53 +72,53 @@ powershell -ExecutionPolicy Bypass -File .\watch.ps1 -Tag bob1
 
 ```ini
 enabled=1        # 注入即生效
-bob=1            # 手臂晃动（幅度来自服务端 PlayerPrefs，不在 ini 里）
-xscale=0.020     # bob 的横向换算（觉得太猛就调小）
-yscale=0.020     # bob 的纵向换算（历史名字，作用在 Z 轴）
+bob=1            # 手臂晃动（幅度由服务端 PlayerPrefs / !bob 覆盖）
+xscale=0.020     # 设计像素 -> viewmodel_offset 的横向换算（不是 cl_bobamt_lat！）
+yscale=0.020     # 同上，作用在 Z 轴
 diagnostics=0    # 1 = 注入时跑内存诊断（排查 ConVar RVA 失效用）；平时关着
 
-qieqiang=1            # 1 开启切枪动画；0 是本地否决，服务端也开不起来
-qieqiang_amount=0.55  # 下沉深度（曲线最低点就是它，首尾都回到原位）
-qieqiang_time=0.35    # 从按下到归位的总时长（秒）
-input_trigger=1       # 1 = 窗口消息当主触发，按下即播；0 = 只等服务端事件（会晚 40~80ms）
+qieqiang=1       # 1 开启切枪动画；0 是本地否决
+# 旧键 qieqiang_amount/time 仍兼容，但只作为 Unknown 类回退；
+# 全局覆盖请用 switch_amount_default / switch_duration_default。
 
-recoil=1        # 枪口上扬（跟随引擎真实后坐角后回正）
-recoil_punch_gain=0.35  # 真实后坐角换算增益；方向反了就取反
-recoil_kick=0.30  # 只在拿不到真实后坐角时使用的每发下沉量
+recoil=1             # 枪口上扬
+recoil_punch_gain=0.35  # 真实后坐角换算增益；方向反了取反
+recoil_kick=0.30     # 只在拿不到真实后坐角时使用的每发冲量
+
+# 版本门禁：0 = 类名自证失败就停用本地状态；1 = 强行启用（会警告，不解决偏移错误）。
+allow_unverified_build=0
+
+# 骨骼实验：hooks 是总闸；anim_write=0 只探测，确认 slot 后改 1。
+hooks=1
+anim_hook=1
+anim_slot=auto
+anim_slot_frames=30
+anim_write=0
 ```
 
 ### 切枪动画怎么触发（同步的关键）
-
-`GetAsyncKeyState` 读不到滚轮（滚轮没有按下/抬起状态），侧键同理。所以按键轮询被换掉了，
-改成子类化游戏窗口的 `GWLP_WNDPROC`，拦 `WM_MOUSEWHEEL` / `WM_XBUTTONDOWN` / `WM_KEYDOWN`。
 
 触发顺序是**本地优先**，不是「两源去重」：
 
 | 链路 | 位置 | 角色 |
 | --- | --- | --- |
-| 窗口消息 | `input_hook.cpp` | **主触发**：按 3 那一帧就播 |
-| 服务端 `switchSeq` | `telemetry.h`（服务端 `EventItemEquip` 计数） | **回执 + 兜底**：确认这次输入真的换了枪；拾取 / 空枪自动切时补播 |
+| active weapon handle 变化 | `game_state.cpp` 本地直读 | **主触发**：和客户端预测的起枪同一帧 |
+| 服务端 `switchSeq` | 遥测（服务端 `EventItemEquip` 计数） | **回执 + 兜底**：测「本地→服务端」延迟；拾取 / 空枪自动切时补播 |
 
-为什么必须本地优先：CS2 的起枪动画是客户端预测的，按下即开始；而服务端要等
-usercmd 上行 → `item_equip` 派发 → 下个 tick 发布快照，40~80ms 已经过去了。
-只靠服务端触发，每一次切枪的动画都会晚半拍——这就是「完全不同步」的来源。
+旧的窗口消息子类化（`input_hook.cpp`）和 `input_trigger` 键已移除：滚轮/侧键不再需要
+单独拦截，真实换枪后 active weapon handle 会变化，本地直读即可触发。
 
-配套的三条时序约束：
+配套的时序约束：
 
-- **回执被吞**：本地按过后 `kLocalOwnWindow`（300ms）内的服务端事件不再播第二次；
-- **误触撤销**：本地按过后 200ms 仍未收到回执（聊天框打字、按了当前手持的枪位），
-  从当前值平滑淡出——撤销后仍刷新窗口，稍后到达的回执不会再补播一遍；
-- **序号回退只对齐**：插件热重载把 `switchSeq` 归零、DLL 重新注入把本地计数归零，
-  都不会被当成一次换枪。
+- **回执被吞**：本地切换后 300ms 内到达的服务端 `switchSeq` 只更新延迟，不再播第二次；
+- **误触/丢事件撤销**：本地切换后 300ms 没等到回执，按「拾取/自动切」处理并结束本地动画；
+- **序号回退只对齐**：插件热重载把 `switchSeq` 归零不会被当成一次换枪。
 
-曲线本身也规定了首尾必须是 0：`t=0` 从原位起步（旧版 `cos(0)=1` 会直接跳到满幅下沉，
-叠加触发延迟后看起来就是「枪模突然掉下去」），`t=duration` 精确回到 0。
+曲线首尾必须是 0：`t=0` 从原位起步，`t=duration` 精确回到 0。
 连按切枪时残余值由 `baseline` 接管并按 `exp(-10t)` 淡出，位置连续且不会比配置的深度更深。
 
-没有用 `WH_MOUSE_LL`：低级鼠标钩子会让每帧的鼠标移动都绕到本线程再派发，等于给整个游戏加输入延迟，对打磨手感来说是负收益。
-
-日志里能直接看到时序：`切枪动画 本地→服务端确认 63ms（seq=18）`、
-`切枪动画 撤销一次未确认的输入（服务端 200ms 内没有换枪）`。
+日志里能看到时序：`切枪动画 本地起播 ...`、`切枪动画 本地→服务端确认 63ms（seq=18）`、
+`切枪动画 服务端触发（本地无输入 → 拾取/自动切）`。
 
 ### 与服务端插件的通道
 
@@ -122,8 +126,12 @@ usercmd 上行 → `item_equip` 派发 → 下个 tick 发布快照，40~80ms �
 
 | 通道 | 大小 | 方向 | 用途 |
 | --- | --- | --- | --- |
-| `Local\csgo_feel_telemetry_v1` | 128 B | 服务端 → 客户端 | 每 tick 快照：速度、着地、朝向、bob 幅度、切枪参数、开火计数 |
-| `Local\csgo_feel_v2` | 80 B | 双向 | 客户端心跳 / 能力位；F8 请求（`reqSeq` / `reqCmd`），服务端 50ms 轮询并在聊天回显 |
+| `Local\csgo_feel_telemetry_v1` | 192 B (v5) | 服务端 → 客户端 | 每 tick 快照：速度、着地、朝向、武器、真实后坐角、`cl_bob*` 参数、切枪/开火序号 |
+| `Local\csgo_feel_v2` | 192 B | 双向 | 服务端偏好（enabled / qieqiang / amount / time）；客户端心跳 / 能力位；`!feel test` 测量回传（切枪延迟、实际曲线、实时 offset） |
+
+客户端启动时 `StateOpen()` 映射 `csgo_feel_v2`，每秒心跳；服务端 `!csgo diag` 的
+「客户端是否注入」和 `!feel test` 的客户端回传都走这条链路。旧服务端只有 80 字节时自动降级
+（测量回传不可用，开关/心跳照旧）。
 
 - 遥测用 `sequence` 奇偶 + 250ms 时效 + 有限值校验，任何一项不满足就**不写枪模**并恢复基准；
 - 服务端换图 / 死亡 / 掉线时 `magic` 清零或快照失效，客户端会自动停手，不会冻在最后一帧；
@@ -141,26 +149,33 @@ usercmd 上行 → `item_equip` 派发 → 下个 tick 发布快照，40~80ms �
 
 ## 已知局限
 
-1. **只有平移，没有旋转**：`viewmodel_offset_*` 只能移动枪模位置，做不出 CS:GO 的 viewmodel roll/pitch
-   （这也是下一步要挂钩子才能补的部分）。切枪动画同理：只能做「下沉 → 回弹」的位移曲线，
-   不是 CS:GO 那种绕手部关节翻转的完整动作，但节奏（起枪 → 稳住）与 CS:GO 一致。
-2. **速度来自键盘推算**（WASD/Shift/Ctrl/Space），不是真实 `m_vecAbsVelocity`：贴墙走、被减速时会略有不符。
-3. **只影响枪模，不影响世界镜头**：这是有意的（CS:GO 的 bob 本来也只晃枪）。
+1. **默认只有平移**：`viewmodel_offset_*` 只能移动枪模位置。骨骼旋转是实验路径
+   （`hooks=1` + `anim_write=1`，先用 `ProbeSlots` 确认槽），默认不装写点。
+2. **速度/朝向来自本地直读**（`GameStateRead`，绑已验证 build）；服务端遥测只提供参数/后坐。
+   版本不匹配时默认停用本地状态。
+3. **相机 bob 是实验路径**：`eye_hook` / `vview_offset` 默认关闭；只开视模型 bob 时不影响世界镜头。
 4. 玩家在游戏内改「视角模型偏移」设置会被下一帧覆盖，直到按 F8 关闭。
-5. **共享内存只有一个槽位**：只跟随本机最后连入的那名玩家。同一台机器多开客户端时，动画触发只到其中一人。
+5. **共享内存只有一个槽位**：只服务 `CSGO_FEEL_LOCAL_STEAMID` 指定的本机玩家；同一台机器多开时只到其中一人。
 6. 注入后换新版 DLL 仍需重启游戏（进程内已加载的模块不会被替换）。
 7. 同一个 `cs2.exe` 只允许一份 DLL 生效（进程级命名互斥体）：重复注入时后进来的那份只加载、不接管，
-   日志会写明。否则两个窗口子类会互相把对方的 `WNDPROC` 当成「被游戏重置」，每 2 秒互抢一次。
+   日志会写明。
 
 ## 源码结构
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/main.cpp` | DllMain + 初始化线程（先启动 bob，再跑诊断） |
+| `src/main.cpp` | DllMain（只建线程）+ 初始化线程（日志、bob、诊断） |
 | `src/cvar.cpp/.h` | 定位 `viewmodel_offset_x/y/z` 并读写 `ConVar::m_fValue` |
-| `src/bob_apply.cpp/.h` | 250Hz 线程：按键 → bob / 切枪动画 → 写 ConVar；F8 急停、F9 扫动、退出还原 |
-| `src/input_hook.cpp/.h` | 子类化游戏窗口拿滚轮 / 侧键 / 切枪按键，带 2 秒看门狗重挂 |
-| `src/state.cpp/.h` | 与服务端插件共用的 64 字节共享内存（心跳、开关、`switchSeq`） |
+| `src/game_state.cpp/.h` | 本地 pawn / 武器 / 速度直读（按 build 标定 + RTTI 自证 + 结构自检） |
+| `src/schema_offsets.cpp/.h` | 从镜像 schema 描述符解析字段偏移（交叉检查 / 未知 build 初值；纯函数，可离线断言） |
+| `src/bob_apply.cpp/.h` | 2ms 工作线程：本地状态 + 遥测参数 → bob / 切枪 / 后坐 → 写 ConVar；F8 急停、退出还原 |
+| `src/anim_hook.cpp/.h` | 骨骼探针（`ProbeSlots`）与常驻每帧写入点（`InstallWritePoint`） |
+| `src/hook_engine.cpp/.h` | VmtHook / VmtTable / CallHook / ABI stub / 受控读写 |
+| `src/probe_scan.cpp/.h` | 从 pawn 出发发现带 vtable 的骨架 owner |
+| `src/frame_hook.cpp/.h` | IDXGISwapChain::Present 帧同步 + `frame_clock` 帧计数 |
+| `src/state.cpp/.h` | 与服务端插件共用的 192 字节控制/测量共享内存 |
+| `src/telemetry.cpp/.h` | 服务端 192 字节 v5 遥测快照（seqlock + 缓存校验） |
+| `src/input_hook.cpp/.h` | 旧窗口消息子类化，已不再调用（保留源码备查） |
 | `src/bob.cpp/.h` | 晃动物理（与 GUI 的 `Sim.cs` 同源） |
 | `src/log.cpp` | 线程安全 UTF-8 日志（每进程一个文件，`_SH_DENYNO`） |
 | `src/mem.cpp` | 模块信息、`SafeRead`（VirtualQuery 校验）、特征码/指针扫描 |

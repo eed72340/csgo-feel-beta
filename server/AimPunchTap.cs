@@ -15,14 +15,20 @@ namespace CSGOFeel;
 /// </summary>
 internal static class AimPunchTap
 {
-    public static bool TryRead(CCSPlayerController player, out float pitch, out float yaw)
+    /// <summary>
+    /// 读取引擎真实的 aim punch（后坐角）。
+    ///
+    /// <paramref name="pawn"/> 由调用方解析一次后传入：每次访问
+    /// <c>player.PlayerPawn.Value</c> 都会分配一个新的实体包装对象，
+    /// 每 tick 一次会白白制造垃圾。
+    /// </summary>
+    public static bool TryRead(CCSPlayerPawn? pawn, out float pitch, out float yaw)
     {
         pitch = 0.0f;
         yaw = 0.0f;
 
         try
         {
-            var pawn = player.PlayerPawn.Value;
             if (pawn == null || !pawn.IsValid) return false;
 
             var services = pawn.AimPunchServices;

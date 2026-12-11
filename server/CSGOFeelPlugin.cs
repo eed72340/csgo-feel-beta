@@ -3,64 +3,14 @@ using System.Text.Json.Serialization;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Commands;
-using CounterStrikeSharp.API.Modules.Memory;
 using CounterStrikeSharp.API.Modules.Utils;
 
 namespace CSGOFeel;
 
-/// <summary>
-/// 每名玩家的"CS:GO 手感"配置。
-/// 服务端只负责保存 / 下发，真正的晃动与枪口上扬由客户端执行
-/// （客户端插件或 GUI 模拟器）。
-/// </summary>
-public sealed class PlayerPrefs
-{
-    public string Preset { get; set; } = "csgo";
-    /// <summary>总开关。关闭后所有「CS:GO 手感」项一起停用。</summary>
-    public bool Enabled { get; set; } = true;
-    /// <summary>切枪动画：换枪时枪模先下沉再回弹（客户端执行，这里只开关与幅度）。</summary>
-    public bool Qieqiang { get; set; } = true;
-    /// <summary>客户端切枪动画的下沉幅度（viewmodel_offset 单位）。</summary>
-    public double QieqiangAmount { get; set; } = 0.55;
-    /// <summary>客户端切枪动画的回弹时长（秒）。</summary>
-    public double QieqiangTime { get; set; } = 0.35;
-    public bool Bob { get; set; } = true;
-    public bool NewBob { get; set; }
-    public double Lower { get; set; } = 21;
-    public double Lat { get; set; } = 0.33;
-    public double Vert { get; set; } = 0.14;
-    public double Cycle { get; set; } = 0.98;
-    public double ShiftLeft { get; set; } = 1.5;
-    public double ShiftRight { get; set; } = 0.75;
-    public bool Shangyang { get; set; } = true;
-    public bool ViewmodelRecoil { get; set; } = true;
-    public int PunchDecay { get; set; } = 18;
-    public double Scale { get; set; } = 1.0;
-
-    public static PlayerPrefs FromPreset(string preset) => preset switch
-    {
-        "pro" => new PlayerPrefs
-        {
-            Preset = "pro", Lower = 5, Lat = 0.1, Vert = 0.1,
-            ShiftLeft = 0.5, ShiftRight = 0.25
-        },
-        "cs2" => new PlayerPrefs
-        {
-            Preset = "cs2", NewBob = true, Lower = 12, Lat = 0.3, Vert = 0.2, Cycle = 1.0
-        },
-        "off" => new PlayerPrefs
-        {
-            Preset = "off", Bob = false, Qieqiang = false,
-            Shangyang = false, ViewmodelRecoil = false
-        },
-        _ => new PlayerPrefs { Preset = "csgo" }
-    };
-}
-
 // CounterStrikeSharp 只跑在 CS2 服务端（Windows / Linux 皆有），但共享内存通道走的是
 // Windows 命名对象，这里明确标注，避免 CA1416 把整个调用链都刷成警告。
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-public sealed class CSGOFeelPlugin : BasePlugin
+public sealed partial class CSGOFeelPlugin : BasePlugin
 {
     private static class CC
     {
@@ -72,7 +22,7 @@ public sealed class CSGOFeelPlugin : BasePlugin
     }
 
     public override string ModuleName => "CSGO Feel Restore";
-    public override string ModuleVersion => "2.3.0-preview";
+    public override string ModuleVersion => "2.6.0-preview";
     public override string ModuleAuthor => "csgo-feel";
     public override string ModuleDescription =>
         "保存并下发 CS:GO 的 cl_bob 全指令 / viewmodel_recoil / cs_go_shangyang / 切枪手感（含客户端动画联动）";
@@ -88,11 +38,24 @@ public sealed class CSGOFeelPlugin : BasePlugin
     /// <summary>本机上真正坐在键盘前的那名玩家：共享内存只服务一个人。</summary>
     private ulong _linkSteamId;
 
+    /// <summary>缓存的本机玩家 controller，避免每 tick 遍历全部玩家。</summary>
+    private CCSPlayerController? _linkPlayerCache;
+
     /// <summary>本机玩家的真实换枪次数。客户端靠它触发切枪动画（只认真实事件，不猜按键）。</summary>
     private uint _switchSeq;
 
-    /// <summary>本机玩家的真实开火次数，驱动枪模上扬。</summary>
+    /// <summary>最近一次真实换枪的服务器时间，用于判定 deploy 阶段。</summary>
+    private float _lastSwitchTime;
+
+    /// <summary>本机玩家的真实开火次数，驱动枪模上扬与客户端预测回执。</summary>
     private uint _fireSeq;
+
+    /// <summary>最近一次真实开火的服务器 tick（写入遥测，客户端用它对齐预测/回执）。</summary>
+    private uint _lastFireTick;
+
+    /// <summary>最近一次开火的服务器时间，用于计算连发窗口。</summary>
+    private float _lastFireTime;
+    private int _fireBurst;
 
     /// <summary>上一 tick 是否读到了引擎真实后坐角，以及它的 pitch（给 !csgo 回显用的）。</summary>
     private bool _punchOk;
@@ -121,9 +84,10 @@ public sealed class CSGOFeelPlugin : BasePlugin
         FeelLog.Write($"players.json 已读：{_prefs.Count} 名玩家");
 
         AddCommand("css_csgo", "查看当前 CS:GO 手感配置", OnCsgoCommand);
-        AddCommand("css_preset", "切换预设: css_preset csgo|pro|cs2|off", OnPresetCommand);
+        AddCommand("css_preset", "切换预设: css_preset csgo|pro|cs2|video|off", OnPresetCommand);
         AddCommand("css_shangyang", "枪口上扬开关: !shangyang 0|1", OnShangyangCommand);
-        AddCommand("css_bob", "手臂晃动开关: !bob 0|1", OnBobCommand);
+        RegisterBobFullCommands();
+        RegisterFeelCommands();
         AddCommand("css_csgocfg", "重新把指令下发到你的客户端", OnCfgCommand);
         AddCommand("csgo_qieqiang", "切枪手感开关: csgo_qieqiang 0|1|toggle", OnQieqiangCommand);
         AddCommand("csgo_feel", "CS:GO 手感总开关: csgo_feel 0|1|toggle", OnFeelCommand);
@@ -132,6 +96,7 @@ public sealed class CSGOFeelPlugin : BasePlugin
 
         RegisterEventHandler<EventPlayerSpawn>(OnPlayerSpawn);
         RegisterEventHandler<EventPlayerConnectFull>(OnPlayerConnectFull);
+        RegisterEventHandler<EventPlayerDisconnect>(OnPlayerDisconnect);
         RegisterEventHandler<EventItemEquip>(OnItemEquip);
         RegisterEventHandler<EventWeaponFire>(OnWeaponFire);
         RegisterListener<Listeners.OnTick>(OnGameTick);
@@ -145,7 +110,10 @@ public sealed class CSGOFeelPlugin : BasePlugin
         }
         else
         {
-            FeelLog.Write("共享内存通道已建立 Local\\csgo_feel_v2（80 字节）");
+            FeelLog.Write("共享内存通道已建立 Local\\csgo_feel_v2（192 字节）");
+            // 上一份插件可能停在测量中；热重载后没有对应的服务端状态，清掉，
+            // 否则客户端会一直往一个没人读的会话里写回传。
+            FeelLink.SetTestMode(0, false);
         }
 
         // 5 秒心跳：客户端 15 秒收不到服务端心跳就退回 ini，避免服务端挂了跟着卡死
@@ -172,14 +140,28 @@ public sealed class CSGOFeelPlugin : BasePlugin
     private void OnGameTick()
     {
         // Explicit local owner only. A remote/last-connected player is not the local player.
-        var owner = FindLinkPlayer();
+        var owner = FindLinkPlayerCached();
         bool punchOk = false;
         float punchPitch = 0.0f, punchYaw = 0.0f;
-        if (owner != null) punchOk = AimPunchTap.TryRead(owner, out punchPitch, out punchYaw);
+
+        // pawn 每 tick 只解析一次：后坐角和武器上下文都从它身上读。
+        // 每次访问 controller.PlayerPawn.Value 都会分配一个新的实体包装对象。
+        var pawn = owner?.PlayerPawn?.Value;
+
+        if (pawn != null) punchOk = AimPunchTap.TryRead(pawn, out punchPitch, out punchYaw);
         _punchOk = punchOk;
         _punchPitch = punchPitch;
-        if (owner != null) _telemetry.Publish(owner, GetPrefs(owner), _fireSeq, _switchSeq, punchOk, punchPitch, punchYaw);
+        if (owner != null)
+        {
+            var weapon = FeelWeaponInfo.Read(pawn, _lastSwitchTime);
+            _telemetry.Publish(owner, pawn, GetPrefs(owner), _fireSeq, _switchSeq, punchOk, punchPitch, punchYaw,
+                weapon, _lastFireTick);
+        }
         else _telemetry.Invalidate();
+
+        // !feel test：补服务端记录 / 读客户端回传 / 处理 30 秒超时。
+        TickFeelTest(owner, pawn);
+
         float now = Server.CurrentTime;
         if (now - _lastLinkPoll < 0.05f) return;
         _lastLinkPoll = now;
@@ -221,6 +203,27 @@ public sealed class CSGOFeelPlugin : BasePlugin
             if (p != null && p.IsValid && !p.IsBot && p.SteamID == _linkSteamId) return p;
         }
         return null;
+    }
+
+    /// <summary>
+    /// 和 <see cref="FindLinkPlayer"/> 等价，但复用上一次找到的 controller。
+    ///
+    /// 原实现每 tick 都调 Utilities.GetPlayers()——那是一次全量遍历 + 一个新 List
+    /// （64Hz 下每秒 64 个 List 分配）。这里缓存引用并按 IsValid / SteamID 复检：
+    /// 玩家掉线重连时引用会失效，复检会把缓存清掉重新找，语义不变。
+    /// </summary>
+    private CCSPlayerController? FindLinkPlayerCached()
+    {
+        if (_linkSteamId == 0) return null;
+
+        var cached = _linkPlayerCache;
+        if (cached != null && cached.IsValid && !cached.IsBot && cached.SteamID == _linkSteamId)
+            return cached;
+
+        _linkPlayerCache = null;
+        var found = FindLinkPlayer();
+        _linkPlayerCache = found;
+        return found;
     }
 
     /// <summary>
@@ -266,7 +269,8 @@ public sealed class CSGOFeelPlugin : BasePlugin
     private void PrintCsgoConfig(CCSPlayerController player, PlayerPrefs p)
     {
         Reply(player, $"CSGO 手感 {Flag(p.Enabled)} · 预设 {CC.Gold}{PresetName(p.Preset)}");
-        Reply(player, $"晃动 {Flag(p.Bob)} · 下沉 {p.Lower:0} · 左右 {p.Lat:0.00} · 上下 {p.Vert:0.00} · 周期 {p.Cycle:0.00} · 横移 {p.ShiftLeft:0.00}/{p.ShiftRight:0.00}");
+        Reply(player, $"晃动 {Flag(p.Bob)} · 下沉 {p.Lower:0} · 左右 {p.Lat:0.00} · 上下 {p.Vert:0.00} · 周期 {p.Cycle:0.00} · 上偏 {p.Up:0.00} · 自定义参数 {Flag(p.BobParams)}");
+        Reply(player, $"横移 {p.ShiftLeft:0.00}/{p.ShiftRight:0.00} · 全指令 {CC.Gold}!bob{CC.White} 查看，{CC.Gold}!bob lower 20{CC.White} 直接改");
         Reply(player, $"切枪 {Flag(p.Qieqiang)} · 下沉 {p.QieqiangAmount:0.00} · 回弹 {p.QieqiangTime:0.00}s");
         Reply(player, $"上扬 {Flag(p.Shangyang)} · 枪模 {Flag(p.ViewmodelRecoil)} · 回正 {p.PunchDecay} · 倍率 {p.Scale:0.00}");
 
@@ -292,6 +296,10 @@ public sealed class CSGOFeelPlugin : BasePlugin
             Reply(player, $"客户端 {CC.Grey}未注入{CC.White}（按 csgo_feel.ini 执行）");
         }
 
+        var weapon = FeelWeaponInfo.Read(player.PlayerPawn?.Value, _lastSwitchTime);
+        Reply(player, $"武器 {CC.Gold}{WeaponClassName(weapon.ClassId)}{CC.White} · 连发 {_fireBurst} 发"
+            + (weapon.NextAttackDt > 0.0f ? $" · 冷却 {weapon.NextAttackDt:0.00}s" : string.Empty));
+
         FeelLog.Write($"css_csgo diag：{player.PlayerName}，F8 绑定={(_boundSteamId == player.SteamID ? "已下发" : "未下发")}");
         Reply(player, $"F8 绑定 {Flag(_boundSteamId == player.SteamID)} · {CC.Gold}!preset csgo{CC.White} 一键还原 · {CC.Gold}!csgocfg{CC.White} 重新下发");
     }
@@ -301,7 +309,7 @@ public sealed class CSGOFeelPlugin : BasePlugin
         if (player == null || !player.IsValid) return;
         if (info.ArgCount < 2)
         {
-            Reply(player, $"可用预设: {CC.Gold}csgo{CC.White} / {CC.Gold}pro{CC.White} / {CC.Gold}cs2{CC.White} / {CC.Gold}off");
+            Reply(player, $"可用预设: {CC.Gold}csgo{CC.White} / {CC.Gold}pro{CC.White} / {CC.Gold}cs2{CC.White} / {CC.Gold}video{CC.White} / {CC.Gold}off");
             return;
         }
 
@@ -311,9 +319,9 @@ public sealed class CSGOFeelPlugin : BasePlugin
     /// <summary>套用预设。控制台 <c>css_preset</c> 与聊天 <c>!preset</c> 共用。</summary>
     private bool TryApplyPreset(CCSPlayerController player, string key)
     {
-        if (key is not ("csgo" or "pro" or "cs2" or "off"))
+        if (key is not ("csgo" or "pro" or "cs2" or "video" or "off"))
         {
-            Reply(player, "未知预设，可用: csgo / pro / cs2 / off");
+            Reply(player, "未知预设，可用: csgo / pro / cs2 / video / off");
             return false;
         }
 
@@ -338,28 +346,10 @@ public sealed class CSGOFeelPlugin : BasePlugin
             return;
         }
 
-        p.Shangyang = value;
-        SavePrefs();
-        PushToClient(player, p);
-        Reply(player, $"cs_go_shangyang = {(value ? "1" : "0")}（枪口上扬{(value ? "已恢复" : "已关闭")}）");
+        SetShangyang(player, value);
     }
 
-    private void OnBobCommand(CCSPlayerController? player, CommandInfo info)
-    {
-        if (player == null || !player.IsValid) return;
-        var p = GetPrefs(player);
-
-        if (!TryReadToggle(info, 1, p.Bob, out bool value))
-        {
-            Reply(player, $"当前手臂晃动 {Flag(p.Bob)}，用法: !bob 0|1");
-            return;
-        }
-
-        p.Bob = value;
-        SavePrefs();
-        PushToClient(player, p);
-        Reply(player, $"cl_bob = {(value ? "1" : "0")}");
-    }
+    // OnBobCommand 及 cl_bob 全指令族已拆到 BobFullCommands.cs（附加模块）。
 
     private void OnCfgCommand(CCSPlayerController? player, CommandInfo info)
     {
@@ -452,7 +442,6 @@ public sealed class CSGOFeelPlugin : BasePlugin
         switch (name)
         {
             case "csgo":
-            case "feel":
                 // 不带参数 = 看配置；带参数 = 切换/设置。F8 绑的是 !csgo toggle，所以开关照旧。
                 if (arg.Length == 0)
                 {
@@ -460,6 +449,16 @@ public sealed class CSGOFeelPlugin : BasePlugin
                     return HookResult.Handled;
                 }
                 SetFeel(player, ReadChatToggle(arg, GetPrefs(player).Enabled), "chat");
+                return HookResult.Handled;
+            case "feel":
+                if (arg.Length == 0)
+                {
+                    PrintCsgoConfig(player, GetPrefs(player));
+                    return HookResult.Handled;
+                }
+                // 先尝试子命令（preset / diag / bob / ...），不是子命令就当总开关。
+                if (!TryDispatchFeelChat(player, arg))
+                    SetFeel(player, ReadChatToggle(arg, GetPrefs(player).Enabled), "chat");
                 return HookResult.Handled;
             case "qieqiang":
                 if (arg.Length == 0)
@@ -469,10 +468,13 @@ public sealed class CSGOFeelPlugin : BasePlugin
                 }
                 SetQieqiang(player, ReadChatToggle(arg, GetPrefs(player).Qieqiang), "chat");
                 return HookResult.Handled;
+            case "bob":
+                HandleBobChat(player, arg);
+                return HookResult.Handled;
             case "preset":
                 if (arg.Length == 0)
                 {
-                    Reply(player, $"当前预设 {CC.Gold}{PresetName(GetPrefs(player).Preset)}{CC.White}，可用: csgo / pro / cs2 / off");
+                    Reply(player, $"当前预设 {CC.Gold}{PresetName(GetPrefs(player).Preset)}{CC.White}，可用: csgo / pro / cs2 / video / off");
                     return HookResult.Handled;
                 }
                 TryApplyPreset(player, arg.ToLowerInvariant());
@@ -502,7 +504,15 @@ public sealed class CSGOFeelPlugin : BasePlugin
         if (player.SteamID != _linkSteamId) return HookResult.Continue;
 
         var p = GetPrefs(player);
-        if (p.Enabled && p.Shangyang && p.ViewmodelRecoil) _fireSeq++;
+        if (p.Enabled && p.Shangyang && p.ViewmodelRecoil)
+        {
+            _fireSeq++;
+            _lastFireTick = (uint)Server.TickCount;
+            // 连发计数：间隔超过 350ms 视为新的一段点射。
+            bool continues = _lastFireTime > 0.0f && Server.CurrentTime - _lastFireTime <= 0.35f;
+            _fireBurst = continues ? _fireBurst + 1 : 1;
+            _lastFireTime = Server.CurrentTime;
+        }
         return HookResult.Continue;
     }
 
@@ -513,10 +523,15 @@ public sealed class CSGOFeelPlugin : BasePlugin
         if (player == null || !player.IsValid || player.IsBot) return HookResult.Continue;
 
         var p = GetPrefs(player);
+        bool local = player.SteamID == _linkSteamId;
+
+        // deploy 计时与切枪动画开关无关：关掉动画也要知道「刚切过枪」。
+        if (local) _lastSwitchTime = Server.CurrentTime;
+
         if (!p.Enabled || !p.Qieqiang) return HookResult.Continue;
 
         // 只有本机这名玩家的换枪才通知客户端播动画：机器人一场能换几百次枪
-        if (player.SteamID == _linkSteamId)
+        if (local)
         {
             FeelLink.BumpSwitch();
             _switchSeq++;
@@ -525,137 +540,6 @@ public sealed class CSGOFeelPlugin : BasePlugin
         // Never rewrite attack readiness using the old unverified deploy table.
         // Native draw/reload/fire timings remain authoritative.
         return HookResult.Continue;
-    }
-
-    private static void ApplyDeployTiming(int slot)
-    {
-        try
-        {
-            CCSPlayerController? player = Utilities.GetPlayerFromSlot(slot);
-            CCSPlayerPawn? pawn = player?.PlayerPawn?.Value;
-            CBasePlayerWeapon? weapon = pawn?.WeaponServices?.ActiveWeapon?.Value;
-            if (weapon == null || !weapon.IsValid) return;
-
-            float deploy = DeploySeconds(weapon);
-            float ready = Server.CurrentTime + deploy;
-            bool wrote = WriteFloat(weapon, _nextPrimaryOffset, ready);
-            wrote |= WriteFloat(weapon, _nextSecondaryOffset, ready);
-            if (wrote) Utilities.SetStateChanged(weapon, "CBasePlayerWeapon", "m_flNextPrimaryAttack");
-        }
-        catch (Exception)
-        {
-            // 单个玩家的切枪失败不应影响其他人。
-        }
-    }
-
-    /// <summary>CS:GO 各武器的 deploy 秒数（切到该武器后可以开火的时间）。</summary>
-    private static float DeploySeconds(CBasePlayerWeapon weapon)
-    {
-        string name = weapon.DesignerName ?? string.Empty;
-        if (name.Contains("knife", StringComparison.OrdinalIgnoreCase) || name.Equals("weapon_bayonet", StringComparison.OrdinalIgnoreCase))
-            return DeployByName["knife"];
-
-        if (name.StartsWith("weapon_", StringComparison.OrdinalIgnoreCase))
-            name = name["weapon_".Length..];
-
-        return DeployByName.TryGetValue(name, out float seconds) ? seconds : DeployByName["default"];
-    }
-
-    private static readonly Dictionary<string, float> DeployByName = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["knife"] = 1.00f,
-        ["default"] = 1.00f,
-
-        // 手枪
-        ["glock"] = 0.50f,
-        ["usp_silencer"] = 0.50f,
-        ["hkp2000"] = 0.50f,
-        ["p2000"] = 0.50f,
-        ["p250"] = 0.50f,
-        ["fiveseven"] = 0.50f,
-        ["tec9"] = 0.50f,
-        ["cz75a"] = 0.50f,
-        ["elite"] = 0.50f,
-        ["deagle"] = 0.60f,
-        ["revolver"] = 0.60f,
-
-        // 冲锋枪
-        ["mp9"] = 1.00f,
-        ["mp7"] = 1.00f,
-        ["mp5sd"] = 1.00f,
-        ["mac10"] = 1.00f,
-        ["ump45"] = 1.00f,
-        ["p90"] = 1.00f,
-        ["bizon"] = 1.00f,
-
-        // 步枪
-        ["ak47"] = 1.00f,
-        ["m4a1"] = 1.00f,
-        ["m4a1_silencer"] = 1.00f,
-        ["m4a4"] = 1.00f,
-        ["sg556"] = 1.00f,
-        ["sg553"] = 1.00f,
-        ["aug"] = 1.00f,
-        ["famas"] = 1.00f,
-        ["galilar"] = 1.00f,
-
-        // 狙击枪
-        ["ssg08"] = 1.25f,
-        ["awp"] = 1.25f,
-        ["scar20"] = 1.25f,
-        ["g3sg1"] = 1.25f,
-
-        // 霰弹枪
-        ["nova"] = 1.00f,
-        ["xm1014"] = 1.00f,
-        ["sawedoff"] = 1.00f,
-        ["mag7"] = 1.00f,
-
-        // 机枪
-        ["m249"] = 1.50f,
-        ["negev"] = 1.50f,
-
-        // 投掷物 / 拆弹器
-        ["fraggrenade"] = 0.50f,
-        ["flashbang"] = 0.50f,
-        ["smokegrenade"] = 0.50f,
-        ["molotov"] = 0.50f,
-        ["incgrenade"] = 0.50f,
-        ["decoy"] = 0.50f,
-        ["tagrenade"] = 0.50f,
-        ["breachcharge"] = 0.50f,
-        ["snowball"] = 0.50f,
-        ["c4"] = 1.00f
-    };
-
-    private static int SchemaOffset(string field)
-    {
-        try
-        {
-            int offset = Schema.GetSchemaOffset("CBasePlayerWeapon", field);
-            return offset > 0 && offset < 0x2000 ? offset : -1;
-        }
-        catch (Exception)
-        {
-            return -1;
-        }
-    }
-
-    // Retired compatibility code: do not query obsolete float attack-time schema.
-    private static readonly int _nextPrimaryOffset = -1;
-    private static readonly int _nextSecondaryOffset = -1;
-    private static readonly bool DeployTimingAvailable = _nextPrimaryOffset > 0;
-
-    private static bool WriteFloat(CEntityInstance entity, int offset, float value)
-    {
-        if (offset < 0) return false;
-        nint handle = entity.Handle;
-        if (handle == 0) return false;
-        unsafe
-        {
-            *(float*)(handle + offset) = value;
-        }
-        return true;
     }
 
     // ------------------------------------------------------------ 下发
@@ -745,6 +629,8 @@ public sealed class CSGOFeelPlugin : BasePlugin
         yield return $"cl_bobamt_lat {p.Lat.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}";
         yield return $"cl_bobamt_vert {p.Vert.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}";
         yield return $"cl_bobcycle {p.Cycle.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}";
+        yield return $"cl_bobup {p.Up.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}";
+        yield return $"cl_bob_params {(p.BobParams ? 1 : 0)}";
         yield return $"cl_viewmodel_shift_left_amt {p.ShiftLeft.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}";
         yield return $"cl_viewmodel_shift_right_amt {p.ShiftRight.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}";
         yield return $"viewmodel_recoil {(p.ViewmodelRecoil ? 1 : 0)}";
@@ -761,8 +647,13 @@ public sealed class CSGOFeelPlugin : BasePlugin
         if (player == null || !player.IsValid || player.IsBot) return HookResult.Continue;
 
         var prefs = GetPrefs(player);
+        _fireBurst = 0;
+        _lastFireTime = 0.0f;
         MarkLinkPlayer(player);
-        AddTimer(0.8f, () =>
+        // 出生当帧就下发：0.8s 的旧延迟会让玩家在出生后的第一段移动里
+        // 仍然用上 CS2 原生晃动。150ms 后再补一次，覆盖客户端尚未就绪的竞态。
+        PushToClient(player, prefs);
+        AddTimer(0.15f, () =>
         {
             if (player.IsValid) PushToClient(player, prefs);
         });
@@ -773,6 +664,18 @@ public sealed class CSGOFeelPlugin : BasePlugin
             if (player.IsValid) BindToggleKey(player, "spawn+2s");
         });
 
+        return HookResult.Continue;
+    }
+
+    private HookResult OnPlayerDisconnect(EventPlayerDisconnect @event, GameEventInfo info)
+    {
+        var player = @event.Userid;
+        if (player == null) return HookResult.Continue;
+
+        // 断开后 controller 引用会失效：清缓存，重连时重新解析。
+        if (player.SteamID == _linkSteamId) _linkPlayerCache = null;
+        // F8 绑定随客户端配置持久化；同一 SteamID 重连后不必重复下发。
+        if (player.SteamID == _boundSteamId) _boundSteamId = 0;
         return HookResult.Continue;
     }
 
@@ -831,10 +734,25 @@ public sealed class CSGOFeelPlugin : BasePlugin
 
     private static string Flag(bool on) => on ? $"{CC.Green}开{CC.White}" : $"{CC.Grey}关{CC.White}";
 
+    private static string WeaponClassName(uint classId) => ((FeelWeaponClass)classId) switch
+    {
+        FeelWeaponClass.Rifle => "步枪",
+        FeelWeaponClass.Smg => "冲锋枪",
+        FeelWeaponClass.Pistol => "手枪",
+        FeelWeaponClass.Sniper => "狙击枪",
+        FeelWeaponClass.Shotgun => "霰弹枪",
+        FeelWeaponClass.Lmg => "机枪",
+        FeelWeaponClass.Knife => "刀",
+        FeelWeaponClass.Grenade => "投掷物",
+        FeelWeaponClass.C4 => "C4",
+        _ => "未知"
+    };
+
     private static string PresetName(string key) => key switch
     {
         "pro" => "职业哥 · 静音晃动",
         "cs2" => "CS2 原生晃动",
+        "video" => "视频参数 · cl_bob 全指令",
         "off" => "全部关闭",
         _ => "CS:GO 默认"
     };

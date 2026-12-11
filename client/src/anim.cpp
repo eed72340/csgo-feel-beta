@@ -124,6 +124,15 @@ void RecoilSpring::Kick(float amount)
     velocity += std::fabs(amount) * 40.0f;
 }
 
+void RecoilSpring::Unkick(float amount)
+{
+    if (!std::isfinite(amount) || amount <= 0.0f) return;
+    // 预测没有被服务端确认（空仓 / 换弹 / 误触）：从当前位置减去对应幅度。
+    // 只减 offset，不动 velocity 的方向；撤到 0 就停住，避免反向抖一下。
+    offset = std::max(0.0f, offset - std::fabs(amount));
+    if (offset == 0.0f) velocity = 0.0f;
+}
+
 void RecoilSpring::Update(float dt, float punchDecay)
 {
     if (!std::isfinite(dt) || dt <= 0.0f) return;
@@ -135,10 +144,12 @@ void RecoilSpring::Update(float dt, float punchDecay)
 
     dt = std::min(dt, 0.05f);
 
+    // stiffness 是编译期常量，sqrt 也是常量：预计算掉每帧一次 sqrt。
     constexpr float stiffness = 260.0f;
+    constexpr float dampingUnit = 2.0f * 16.1245154965971f; // 2 * sqrt(260)
     // view_punch_decay 默认 18：映射成阻尼比 0.3~3.0，太小会抖，太大像被黏住。
     float zeta = Clamp(punchDecay / 18.0f, 0.3f, 3.0f);
-    float damping = 2.0f * std::sqrt(stiffness) * zeta;
+    float damping = dampingUnit * zeta;
 
     float accel = -stiffness * offset - damping * velocity;
     velocity += accel * dt;

@@ -70,27 +70,43 @@ uintptr_t FindConVarRefByCode(const ModuleInfo& module, const char* name)
 
         auto* start = base + section->VirtualAddress;
         size_t size = section->Misc.VirtualSize;
+        if (size < 7) continue;
 
-        for (size_t offset = 0; offset + 7 <= size; ++offset)
+        // 原实现逐字节检查 48 8D 15（lea rdx, [rip+disp]），整个 .text 扫一遍。
+        // 改成用 memchr 找 0x48，再验证后两个字节——SIMD 加速，快一到两个数量级。
+        for (size_t offset = 0; offset + 7 <= size; )
         {
-            if (start[offset] != 0x48 || start[offset + 1] != 0x8D || start[offset + 2] != 0x15) continue;
+            const void* hit = std::memchr(start + offset, 0x48, size - 6 - offset);
+            if (!hit) break;
+
+            size_t pos = static_cast<size_t>(static_cast<const uint8_t*>(hit) - start);
+            offset = pos + 1;
+
+            if (start[pos + 1] != 0x8D || start[pos + 2] != 0x15) continue;
 
             int32_t disp = 0;
-            std::memcpy(&disp, start + offset + 3, sizeof(disp));
+            std::memcpy(&disp, start + pos + 3, sizeof(disp));
 
-            uintptr_t insn = reinterpret_cast<uintptr_t>(start + offset);
+            uintptr_t insn = reinterpret_cast<uintptr_t>(start + pos);
             if (insn + 7 + static_cast<intptr_t>(disp) != stringVa) continue;
 
-            size_t limit = offset + 7 + 0x40;
+            size_t limit = pos + 7 + 0x40;
             if (limit > size) limit = size;
 
-            for (size_t j = offset + 7; j + 7 <= limit; ++j)
+            // 后面找 lea rcx, [rip+disp]（48 8D 0D），同样用 memchr 加速。
+            for (size_t j = pos + 7; j + 7 <= limit; )
             {
-                if (start[j] != 0x48 || start[j + 1] != 0x8D || start[j + 2] != 0x0D) continue;
+                const void* hit2 = std::memchr(start + j, 0x48, limit - 6 - j);
+                if (!hit2) break;
+
+                size_t j2 = static_cast<size_t>(static_cast<const uint8_t*>(hit2) - start);
+                j = j2 + 1;
+
+                if (start[j2 + 1] != 0x8D || start[j2 + 2] != 0x0D) continue;
 
                 int32_t disp2 = 0;
-                std::memcpy(&disp2, start + j + 3, sizeof(disp2));
-                return reinterpret_cast<uintptr_t>(start + j) + 7 + static_cast<intptr_t>(disp2);
+                std::memcpy(&disp2, start + j2 + 3, sizeof(disp2));
+                return reinterpret_cast<uintptr_t>(start + j2) + 7 + static_cast<intptr_t>(disp2);
             }
         }
     }

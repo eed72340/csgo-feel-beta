@@ -113,6 +113,20 @@ int main()
         Check(std::fabs(r.offset) < 1e-3f, "recoil settles back to zero");
     }
 
+    // ---- 预测回执撤销：只减去对应冲量，不把 offset 推成负数
+    {
+        RecoilSpring r;
+        r.Kick(0.30f);
+        r.Update(0.02f, 18.0f);
+        float before = r.offset;
+        r.Unkick(0.10f);
+        Check(r.offset < before && r.offset >= 0.0f,
+              "unkick subtracts a predicted impulse without going negative");
+        r.Unkick(10.0f);
+        Check(r.offset == 0.0f && r.velocity == 0.0f,
+              "over-unkick clamps to zero and stops the spring");
+    }
+
     // ---- 非法 dt / NaN 状态不炸，且能自愈
     {
         RecoilSpring r;

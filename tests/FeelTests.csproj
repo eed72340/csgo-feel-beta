@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
-  <ItemGroup><Compile Include="../movement/MovementPolicy.cs" Link="MovementPolicy.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../movement/MovementPolicy.cs" Link="MovementPolicy.cs" />
+    <Compile Include="../movement/CsgoMovement.cs" Link="CsgoMovement.cs" /></ItemGroup>
 </Project>
