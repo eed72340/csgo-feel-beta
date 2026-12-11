@@ -53,11 +53,13 @@ constexpr BuildProfile kProfiles[] = {
     //   m_hActiveWeapon 0x60（按 3/2 切刀/切枪时只有它变化）；
     //   m_iItemDefinitionIndex 0x149A（HKP2000=61、Knife=42）；
     //   m_iClip1 0x1928（HKP2000=12、Knife=-1）；
-    // lifeState / flags / inReload 在这一版上没找到可信偏移 -> 标记为不可信，
-    // 由等价量替代（|vz| 判落地，弹匣变化判开火），而不是每帧丢弃。
+    //   m_fFlags 0x3C0（站立 0x7 → 起跳瞬间 0x0，bit0=FL_ONGROUND 语义吻合；
+    //     旧的 0x3EC 读到的是 0xFFFFFFFF 垃圾值，已作废）；
+    // lifeState / inReload 仍没找到可信偏移 -> 标记为不可信，由等价量替代
+    // （存活判定不再依赖 lifeState；弹匣变化判开火），而不是每帧丢弃。
     { 0x6B171503u, 0x2996000u, 0x2233820u, 0x2368860u,
-      kUntrustLifeState | kUntrustFlags | kUntrustInReload,
-      { 0x350, 0x3EC, 0x3F4, 0x13A8, 0x12F0, 0x60, 0u, 0u, 0x149A, 0x1928, 0x1A78 } },
+      kUntrustLifeState | kUntrustInReload,
+      { 0x350, 0x3C0, 0x3F4, 0x13A8, 0x12F0, 0x60, 0u, 0u, 0x149A, 0x1928, 0x1A78 } },
 };
 
 constexpr uint32_t kNoWeapon = 0xFFFFFFFFu;
@@ -475,8 +477,8 @@ bool GameStateRead(LocalGameState& out)
     }
 
     // lifeState / flags 在部分 build 上找不到可信偏移（见 kUntrust*）。
-    // 这种情况不能每帧 return false（那等于本地状态全废），而是跳过该字段、
-    // 用等价量（|vz| 判落地）继续；不可信的字段值保持 0。
+    // 这种情况不能每帧 return false（那等于本地状态全废），而是完全跳过该字段、
+    // 用等价量继续（存活不再依赖 lifeState；落地由 flags 或 |vz| 判）。
     const bool lifeTrusted = (g_untrustedFields & kUntrustLifeState) == 0;
     const bool flagsTrusted = (g_untrustedFields & kUntrustFlags) == 0;
 
@@ -498,6 +500,9 @@ bool GameStateRead(LocalGameState& out)
     }
     else
     {
+        // 没有可信 lifeState 时不能靠「读到什么就信什么」：只要还能解析出 pawn、
+        // 且速度/朝向连续可读，就当作活着继续跑（死亡时 velocity 会归零、
+        // 武器 handle 变为无效，后续逻辑自然停住）。
         out.valid = true;
         out.alive = true;
     }

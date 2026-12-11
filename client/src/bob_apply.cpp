@@ -462,6 +462,7 @@ DWORD WINAPI Worker(void*) {
  bool snapValid=false,serverSeen=false,fireSeeded=false;
  uint32_t lastSequence=0,lastSwitchSeq=0,lastFireSeq=0;
  float localSwitchAt=-1e9f,lastLocalFireAt=-1e9f,lastLatencyMs=-1.0f;
+ float deployStartAt=-1e9f; uint64_t deployLogAt=0;
  bool pendingLocalSwitch=false;
  float pendingAmount=0.0f,pendingDuration=0.0f;
  // !feel test 回传
@@ -691,6 +692,7 @@ DWORD WINAPI Worker(void*) {
    if(qqOn) {
     const SwitchProfile profile=currentProfile();
     deploy.Start(now,profile.amount,profile.duration);
+    deployStartAt=now; deployLogAt=0;
     localSwitchAt=now;
     lastLatencyMs=-1.0f;
     pendingLocalSwitch=true;
@@ -704,6 +706,15 @@ DWORD WINAPI Worker(void*) {
    }
    // 只有写点真的装上了才启动曲线：否则只会在日志里空转。
    if(rt.boneLive&&bone::WritePointActive()) bone::OnWeaponChanged(static_cast<int>(game.itemDefIndex));
+
+   // 一次切枪一行「为什么播 / 为什么不播」，把三个门禁分别写出来。
+   // 有这行但 play=0，说明触发到了却被门禁挡住；完全没有这行，说明 weaponChanged 没触发。
+   static int switchGateLog=0;
+   if(switchGateLog<10) {
+    ++switchGateLog;
+    Log("[switch] weaponChanged def=%u cls=%u play=%d qieqiang=%d serverQq=%d",
+     game.itemDefIndex,static_cast<unsigned>(game.weapon),(qqOn?1:0),(s.qieqiang?1:0),(serverQq?1:0));
+   }
   }
   if(!qqOn) deploy.Reset();
 
@@ -862,8 +873,16 @@ DWORD WINAPI Worker(void*) {
   lastBobLat=(in.bobLat+in.bobShift)*s.xScale;
   lastBobVert=in.bobVert*s.yScale;
   lastLower=in.bobLower*s.yScale;
-  lastRecoil=in.recoilOffset;
+  lastRecoil=in.recoilOffset*s.yScale;
   ApplyOffsets(composed);
+  // 切枪曲线自检：曲线在播时，每 30ms 记一行「曲线值 -> 合成后的 z -> 是否真的写出」。
+  // 没有这行就说明曲线压根没起播（不是写了没效果）；有这行但 z 不变，说明被夹紧/被覆盖。
+  if(deploy.Playing(now)&&nowMs-deployLogAt>=30) {
+   deployLogAt=nowMs;
+   Log("[switch] t=%.0fms deploy=%.4f z=%.4f(base=%.3f) lower=%.3f write=%s",
+    (now-deployStartAt)*1000.0f,in.deployOffset*s.yScale,composed.z,rt.bz,lastLower,
+    rt.hookActive?(rt.hookLive?"render":"pending"):"direct");
+  }
   // !feel test live 包：100ms 一次，服务端用它显示实时 offset / bob 分量。
   if(testMode&&nowMs-testPublishAt>=100) {
    testPublishAt=nowMs;
